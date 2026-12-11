@@ -2,8 +2,10 @@ name: Daily Surf Check
 
 on:
   schedule:
-    # Run at 7:30 AM Pacific Standard Time (15:30 UTC)
-    - cron: '30 15 * * *'
+    # GitHub fires scheduled workflows hours late on this repo (observed +4 to
+    # +8.5h), so this is set ~6h ahead of the 14:30 UTC target. That lands the
+    # alert email ~5:30-10:00 AM Pacific (BC is permanently UTC-7; 7:30 AM = 14:30 UTC).
+    - cron: '30 8 * * *'
   workflow_dispatch: # Allow manual trigger for testing this workflow
   # Dummy commit to keep GitHub Actions active
 
@@ -39,9 +41,6 @@ jobs:
 
       - name: Install dependencies
         run: npm install
-
-      - name: Install compatible axios version
-        run: npm install axios@1.6.0 --save-exact
 
       - name: Update package.json for compatibility
         run: |
