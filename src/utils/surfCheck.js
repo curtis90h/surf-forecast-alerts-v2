@@ -83,34 +83,45 @@ function evaluateConditions(waveHeight, wavePeriod, waveDirection, windSpeed, wi
   return { isGood, isPerfect };
 }
 
+const SCRAPE_ATTEMPTS = 3;
+const SCRAPE_BACKOFF_MS = 5000;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 /**
- * Scrape surf conditions from the forecast website
+ * Fetch the six-day forecast page
  */
-async function scrapeSurfConditions(beach) {
-  try {
-    const url = `${process.env.SURF_FORECAST_URL}/breaks/${beach}/forecasts/latest/six_day`;
-    console.log(`Fetching surf conditions from: ${url}`);
+async function fetchForecastHtml(url) {
+  const response = await axios.get(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9"
+    },
+    timeout: 30000
+  });
 
-    const response = await axios.get(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-      },
-      timeout: 30000
-    });
+  if (response.status !== 200) {
+    throw new Error(`HTTP error! status: ${response.status}`);
+  }
 
-    if (response.status !== 200) {
-      throw new Error(`HTTP error! status: ${response.status}`);
-    }
+  return response.data;
+}
 
-    const html = response.data;
-
+/**
+ * Parse a fetched forecast page into the 7-day structure
+ */
+function extractForecast(html) {
     // Extract all swell state data (21 entries: 7 days × 3 time periods)
     const swellMatches = html.match(/data-swell-tooltip="([^"]+)"/g);
     const speedMatches = html.match(/data-speed="([^"]+)"/g);
     const windArrowMatches = html.match(/class="wind-icon__arrow"\s+transform="rotate\((-?\d+)\)"/g);
 
     if (!swellMatches || !speedMatches || !windArrowMatches || swellMatches.length < 21 || speedMatches.length < 21 || windArrowMatches.length < 21) {
-      throw new Error("Could not extract required forecast data from the page");
+      const counts = `swell=${swellMatches ? swellMatches.length : 0} speed=${speedMatches ? speedMatches.length : 0} wind=${windArrowMatches ? windArrowMatches.length : 0}`;
+      const snippet = String(html).slice(0, 200).replace(/\s+/g, ' ');
+      const error = new Error("Could not extract required forecast data from the page");
+      error.diagnostics = `${error.message} (${counts}, bytes=${String(html).length}, page starts: ${JSON.stringify(snippet)})`;
+      throw error;
     }
 
     console.log(`Extracted ${swellMatches.length} swell entries and ${speedMatches.length} wind entries`);
@@ -198,11 +209,38 @@ async function scrapeSurfConditions(beach) {
       forecastData,
       timestamp: new Date().toISOString()
     };
+}
 
-  } catch (error) {
-    console.error("Error scraping surf conditions:", error.message);
-    throw error;
+/**
+ * Scrape surf conditions from the forecast website.
+ * The site intermittently serves a page without the forecast table (every failed
+ * daily run up to Dec 2025 did exactly this on the first request), so retry with
+ * a cache-buster before giving up — and log what came back when it does fail.
+ */
+async function scrapeSurfConditions(beach) {
+  const baseUrl = `${process.env.SURF_FORECAST_URL}/breaks/${beach}/forecasts/latest/six_day`;
+  let lastDiagnostics = "no attempt was made";
+
+  for (let attempt = 1; attempt <= SCRAPE_ATTEMPTS; attempt++) {
+    const url = attempt === 1 ? baseUrl : `${baseUrl}?retry=${Date.now()}`;
+    console.log(`Fetching surf conditions from: ${url}${attempt > 1 ? ` (attempt ${attempt}/${SCRAPE_ATTEMPTS})` : ""}`);
+
+    try {
+      const html = await fetchForecastHtml(url);
+      return extractForecast(html);
+    } catch (error) {
+      lastDiagnostics = error.diagnostics || error.message;
+      console.error(`Scrape attempt ${attempt}/${SCRAPE_ATTEMPTS} failed: ${lastDiagnostics}`);
+
+      if (attempt < SCRAPE_ATTEMPTS) {
+        await sleep(SCRAPE_BACKOFF_MS * attempt);
+      }
+    }
   }
+
+  const error = new Error(`Could not extract required forecast data from the page after ${SCRAPE_ATTEMPTS} attempts: ${lastDiagnostics}`);
+  console.error("Error scraping surf conditions:", error.message);
+  throw error;
 }
 
 /**
